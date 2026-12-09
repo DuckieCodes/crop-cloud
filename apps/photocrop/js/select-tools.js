@@ -348,6 +348,75 @@ Tools.define('crop', {
   },
 });
 
+// ---------- Smart guides ----------
+// While something is moved, its edges and center snap to the canvas and to other
+// layers, and purple lines show what it lines up with (like Photoshop).
+const GUIDE_COLOR = '#d63cff';
+const Guides = {
+  // Lines to line up with: the canvas, then the other visible layers.
+  targets(doc, skip) {
+    const xs = [], ys = [];
+    const add = (r) => {
+      xs.push({ v: r.x, r }, { v: r.x + r.w / 2, r }, { v: r.x + r.w, r });
+      ys.push({ v: r.y, r }, { v: r.y + r.h / 2, r }, { v: r.y + r.h, r });
+    };
+    add(doc.rect);
+    let n = 0;
+    for (let i = doc.layers.length - 1; i >= 0 && n < 30; i--) {
+      const l = doc.layers[i];
+      if (skip.has(l) || l.type === 'group' || l.type === 'adjustment' || !isShown(doc.layers, l)) continue;
+      const r = contentRect(doc.layers, l);
+      if (r) { add(r); n++; }
+    }
+    return { xs, ys };
+  },
+
+  // box has already been moved; returns how far to nudge it to snap, and the lines to show.
+  match(box, t, tol, snap) {
+    const axis = (cands, vals) => {
+      let off = 0, best = tol + 1e-6;
+      if (snap) {
+        for (const m of vals) for (const c of cands) {
+          const d = c.v - m;
+          if (Math.abs(d) < best) { best = Math.abs(d); off = d; }
+        }
+      }
+      return { off: best <= tol ? off : 0 };
+    };
+    const vx = [box.x, box.x + box.w / 2, box.x + box.w], vy = [box.y, box.y + box.h / 2, box.y + box.h];
+    const dx = axis(t.xs, vx).off, dy = axis(t.ys, vy).off;
+    const b = { x: box.x + dx, y: box.y + dy, w: box.w, h: box.h };
+    // One line per position, long enough to reach everything lined up on it.
+    const byKey = new Map();
+    const add = (key, line, lo, hi) => {
+      const l = byKey.get(key);
+      if (l) { l[lo] = Math.min(l[lo], line[lo]); l[hi] = Math.max(l[hi], line[hi]); } else byKey.set(key, line);
+    };
+    const near = (a, c) => Math.abs(a - c) < 0.5;
+    for (const m of [b.x, b.x + b.w / 2, b.x + b.w]) {
+      for (const c of t.xs) if (near(m, c.v)) add(`x${c.v}`, { x: c.v, y0: Math.min(b.y, c.r.y), y1: Math.max(b.y + b.h, c.r.y + c.r.h) }, 'y0', 'y1');
+    }
+    for (const m of [b.y, b.y + b.h / 2, b.y + b.h]) {
+      for (const c of t.ys) if (near(m, c.v)) add(`y${c.v}`, { y: c.v, x0: Math.min(b.x, c.r.x), x1: Math.max(b.x + b.w, c.r.x + c.r.w) }, 'x0', 'x1');
+    }
+    return { dx, dy, lines: [...byKey.values()] };
+  },
+
+  draw(ctx, zoom, lines) {
+    if (!lines?.length) return;
+    ctx.save();
+    ctx.strokeStyle = GUIDE_COLOR;
+    ctx.lineWidth = 1.5 / zoom;
+    ctx.beginPath();
+    for (const l of lines) {
+      if (l.x != null) { ctx.moveTo(l.x, l.y0); ctx.lineTo(l.x, l.y1); }
+      else { ctx.moveTo(l.x0, l.y); ctx.lineTo(l.x1, l.y); }
+    }
+    ctx.stroke();
+    ctx.restore();
+  },
+};
+
 // ---------- Move ----------
 Tools.define('move', {
   name: 'Move Tool', key: 'V', icon: 'move', cursor: 'move',
@@ -364,6 +433,9 @@ Tools.define('move', {
     s.layer = layer;
     s.dx = s.dy = 0;
     doc.history.begin('Move', 'move');
+    // What's being moved, for smart guides (Ctrl while dragging turns snapping off).
+    s.box = doc.selection && layer.type === 'raster' && doc.target === 'pixels' ? Sel.bounds(doc.selection) : contentRect(doc.layers, layer);
+    if (s.box && (App.smartGuides || App.snap)) s.targets = Guides.targets(doc, new Set(blockOf(doc.layers, layer)));
     if (doc.selection && layer.type === 'raster' && doc.target === 'pixels') {
       ensureCovers(layer, doc.rect);
       const canvas = layer.canvas;
@@ -383,7 +455,14 @@ Tools.define('move', {
   move(p, s) {
     if (!s.layer) return;
     let dx = Math.round(p.x - s.start.x), dy = Math.round(p.y - s.start.y);
-    if (p.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+    let lockX = false, lockY = false;
+    if (p.shift) { if (Math.abs(dx) > Math.abs(dy)) { dy = 0; lockY = true; } else { dx = 0; lockX = true; } }
+    if (s.targets) {
+      const g = Guides.match({ ...s.box, x: s.box.x + dx, y: s.box.y + dy }, s.targets, 6 / App.doc.view.zoom, App.snap && !p.ctrl);
+      if (!lockX) dx += Math.round(g.dx);
+      if (!lockY) dy += Math.round(g.dy);
+      s.guides = App.smartGuides ? Guides.match({ ...s.box, x: s.box.x + dx, y: s.box.y + dy }, s.targets, 0, false).lines : null;
+    }
     if (s.float) {
       const c = ctxOf(s.layer.canvas);
       c.save();
@@ -413,5 +492,6 @@ Tools.define('move', {
       View.drawAnts(ctx, doc.selection, zoom);
       ctx.restore();
     }
+    if (s?.guides) Guides.draw(ctx, zoom, s.guides);
   },
 });

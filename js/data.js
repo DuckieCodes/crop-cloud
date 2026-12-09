@@ -9,7 +9,7 @@ const BRAND = {
 // desktop app offers the update.
 const APPS = [
   {
-    id: 'photocrop', code: 'Pc', name: 'PhotoCrop', status: 'available', version: '0.2.0', entry: 'apps/photocrop/index.html',
+    id: 'photocrop', code: 'Pc', name: 'PhotoCrop', status: 'available', version: '0.3.0', entry: 'apps/photocrop/index.html',
     colors: ['#2f6bff', '#00c2ff'], categories: ['photo', 'design'],
     tagline: 'Photo editing and compositing',
     description: 'Layers, masks, crop and retouch with a workflow built around how you actually work.',
@@ -178,6 +178,7 @@ TUTORIALS.push(
 const SEED_NOTIFICATIONS = [
   { id: 'suite-0.2', icon: 'download', title: `${BRAND.name} 0.2.0`, body: 'A Windows app that updates itself, apps you download one by one, and one sign-in per computer.' },
   { id: 'welcome', icon: 'sparkles', title: `Welcome to ${BRAND.name}`, body: 'Your creative hub is set up. Start with a new file or drop in a photo.' },
+  { id: 'photocrop-0.3', icon: 'image', title: 'PhotoCrop 0.3.0', body: 'Pen tool, Quick and Object Selection, layer folders, smart guides, rule of thirds, brush settings on right-click, and faster painting on big photos.' },
   { id: 'framecrop-0.2', icon: 'sparkles', title: 'FrameCrop 0.2.0: AI Edit', body: 'Pick your clips and a song, describe the style, and Claude cuts a montage to the beat. Watch it, then keep it or not.' },
   { id: 'framecrop-0.1', icon: 'play', title: 'FrameCrop 0.1.0 is ready', body: 'Edit video on a multi-track timeline, grade with color nodes and export MP4.' },
   { id: 'photocrop-0.2', icon: 'image', title: 'PhotoCrop 0.2.0 is ready', body: 'Layers, masks, selections, 20+ tools, adjustments and filters.' },

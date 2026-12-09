@@ -1,6 +1,9 @@
 // Documents and layers. Layers are bottom → top in doc.layers.
 // Raster and text layers own a canvas positioned at (x, y) in document space.
 // A layer mask is an alpha canvas with the same size and position as its layer.
+// Groups (layer folders) are layers of type 'group'. Their contents point at them
+// with parentId and sit directly below the group in doc.layers, so a group and
+// everything in it is always one contiguous block.
 
 const BLEND_MODES = [
   ['source-over', 'Normal'], null,
@@ -23,7 +26,9 @@ class Layer {
     this.name = name;
     this.visible = true;
     this.opacity = 1;
-    this.blend = 'source-over';
+    this.blend = type === 'group' ? 'pass-through' : 'source-over';
+    this.parentId = null;
+    this.collapsed = false;
     this.locked = false;
     this.canvas = canvas;
     this.x = x;
@@ -38,6 +43,7 @@ class Layer {
     return {
       name: this.name, visible: this.visible, opacity: this.opacity, blend: this.blend, locked: this.locked,
       canvas: this.canvas, x: this.x, y: this.y, mask: this.mask, maskEnabled: this.maskEnabled,
+      parentId: this.parentId, collapsed: this.collapsed,
       text: this.text && { ...this.text },
       adjust: this.adjust && structuredClone(this.adjust),
     };
@@ -55,6 +61,7 @@ class Layer {
   }
 
   get kindLabel() {
+    if (this.type === 'group') return 'Group';
     if (this.type === 'text') return 'Type layer';
     if (this.type === 'adjustment') return `${ADJUSTMENTS[this.adjust.kind].name} adjustment`;
     return 'Pixel layer';
@@ -133,7 +140,12 @@ function renderText(layer) {
 }
 
 function translateLayer(layer, dx, dy) {
-  if (layer.type === 'text') {
+  if (layer.type === 'group') {
+    // Everything in the folder moves; the folder's own mask moves with it.
+    for (const l of descendantsOf(App.doc.layers, layer)) if (l.type !== 'group') translateLayer(l, dx, dy);
+    layer.x += dx;
+    layer.y += dy;
+  } else if (layer.type === 'text') {
     layer.text.ax += dx;
     layer.text.ay += dy;
     renderText(layer);
@@ -141,6 +153,51 @@ function translateLayer(layer, dx, dy) {
     layer.x += dx;
     layer.y += dy;
   }
+}
+
+// ---------- Groups ----------
+function childrenOf(layers, group) {
+  return layers.filter((l) => l.parentId === group.id);
+}
+
+function descendantsOf(layers, group) {
+  const out = [];
+  for (const c of childrenOf(layers, group)) {
+    out.push(c);
+    if (c.type === 'group') out.push(...descendantsOf(layers, c));
+  }
+  return out;
+}
+
+// The group and its contents (or just the layer), in doc.layers order.
+function blockOf(layers, layer) {
+  if (layer.type !== 'group') return [layer];
+  const ids = new Set([layer.id, ...descendantsOf(layers, layer).map((l) => l.id)]);
+  return layers.filter((l) => ids.has(l.id));
+}
+
+function ancestorsOf(layers, layer) {
+  const out = [];
+  for (let p = layer; p?.parentId;) {
+    p = layers.find((l) => l.id === p.parentId);
+    if (p) out.push(p);
+  }
+  return out;
+}
+
+// Visible on the canvas: the layer and every folder it's in are switched on.
+function isShown(layers, layer) {
+  return layer.visible && ancestorsOf(layers, layer).every((g) => g.visible);
+}
+
+// Where a layer's (or folder's) pixels are, in document space.
+function contentRect(layers, layer) {
+  if (layer.type === 'group') {
+    return descendantsOf(layers, layer).filter((l) => l.visible && l.type !== 'group').map((l) => contentRect(layers, l)).reduce((a, r) => rectUnion(a, r), null);
+  }
+  if (!layer.canvas) return null;
+  const b = layer.type === 'text' ? fullRect(layer.canvas) : contentBounds(layer.canvas);
+  return b && { x: b.x + layer.x, y: b.y + layer.y, w: b.w, h: b.h };
 }
 
 // ---------- Document ----------
@@ -183,19 +240,33 @@ class Doc {
     return new Layer({ name: name || this.nextLayerName(), canvas: makeCanvas(this.width, this.height) });
   }
 
+  // New layers go above the active one, in the same folder. With an open folder
+  // selected they go inside it, at the top.
   addLayer(layer, above = this.active) {
-    const i = above ? this.layers.indexOf(above) + 1 : this.layers.length;
+    let i;
+    if (above?.type === 'group' && !above.collapsed) {
+      layer.parentId = above.id;
+      i = this.layers.indexOf(above);
+    } else if (above) {
+      layer.parentId = above.parentId;
+      i = this.layers.indexOf(above) + 1;
+    } else {
+      layer.parentId = null;
+      i = this.layers.length;
+    }
     this.layers.splice(i, 0, layer);
     this.select(layer);
     this.invalidate();
     return layer;
   }
 
+  // Removing a folder removes what's in it too.
   removeLayer(layer) {
-    const i = this.layers.indexOf(layer);
+    const block = blockOf(this.layers, layer);
+    const i = this.layers.indexOf(block[0]);
     if (i < 0) return;
-    this.layers.splice(i, 1);
-    if (this.activeId === layer.id) this.select(this.layers[Math.max(0, i - 1)] || null);
+    this.layers = this.layers.filter((l) => !block.includes(l));
+    if (block.some((l) => l.id === this.activeId)) this.select(this.layers[Math.max(0, i - 1)] || null);
     this.invalidate();
   }
 
@@ -235,7 +306,10 @@ class Doc {
     this.invalidate();
   }
 
-  invalidate() {
+  // Something changed. Pass the area (document space) when only part of the
+  // image changed, so only that part is re-composited (painting on big photos).
+  invalidate(rect) {
+    this.dirtyRect = !rect || this.dirtyRect === 'all' ? 'all' : rectUnion(this.dirtyRect, rect);
     this.compositeDirty = true;
     this.version++;
     App.requestRender();
@@ -249,10 +323,22 @@ class Doc {
 
   renderComposite() {
     const ctx = ctxOf(this.composite);
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, this.width, this.height);
-    drawLayers(ctx, this.layers, this.width, this.height);
+    const all = !this.dirtyRect || this.dirtyRect === 'all';
+    const r = all ? this.rect : rectIntersect(rectRoundOut(this.dirtyRect), this.rect);
+    this.dirtyRect = null;
     this.compositeDirty = false;
+    if (!r) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.save();
+    if (!all) {
+      ctx.beginPath();
+      ctx.rect(r.x, r.y, r.w, r.h);
+      ctx.clip();
+    }
+    ctx.clearRect(r.x, r.y, r.w, r.h);
+    drawLayers(ctx, this.layers, this.width, this.height, all ? null : r);
+    ctx.restore();
+    View.compositeChanged(this, all ? null : r);
   }
 
   // A flattened copy of the visible image.
@@ -263,13 +349,21 @@ class Doc {
 }
 
 // Composite layers (bottom → top) into ctx, which covers the document at (0, 0).
-function drawLayers(ctx, layers, w, h) {
+// With clip (a document rect), only that area is drawn. `parent` draws one
+// folder's contents; layers whose folder isn't in the list count as top level.
+function drawLayers(ctx, layers, w, h, clip = null, parent = null) {
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
+  const ids = parent ? null : new Set(layers.map((l) => l.id));
   for (const layer of layers) {
+    if (parent ? layer.parentId !== parent.id : layer.parentId && ids.has(layer.parentId)) continue;
     if (!layer.visible || layer.editing) continue;
+    if (layer.type === 'group') {
+      drawGroup(ctx, layers, layer, w, h, clip);
+      continue;
+    }
     if (layer.type === 'adjustment') {
-      drawAdjustmentLayer(ctx, layer, w, h);
+      drawAdjustmentLayer(ctx, layer, w, h, clip);
       continue;
     }
     ctx.globalAlpha = layer.opacity;
@@ -279,35 +373,84 @@ function drawLayers(ctx, layers, w, h) {
       continue;
     }
     if (!layer.canvas) continue;
-    let src = layer.canvas;
+    // Only the part of the layer inside the clip (layer space).
+    const lr = clip ? rectIntersect(rectRoundOut({ x: clip.x - layer.x, y: clip.y - layer.y, w: clip.w, h: clip.h }), fullRect(layer.canvas)) : fullRect(layer.canvas);
+    if (!lr) continue;
+    let src = layer.canvas, sx = lr.x, sy = lr.y;
     if (layer.mask && layer.maskEnabled) {
-      const tmp = Scratch.get('composite-mask', src.width, src.height);
+      const tmp = Scratch.get('composite-mask', lr.w, lr.h);
       const t = ctxOf(tmp);
-      t.drawImage(src, 0, 0);
+      t.globalCompositeOperation = 'copy';
+      t.drawImage(src, lr.x, lr.y, lr.w, lr.h, 0, 0, lr.w, lr.h);
       t.globalCompositeOperation = 'destination-in';
-      t.drawImage(layer.mask, 0, 0);
+      t.drawImage(layer.mask, lr.x, lr.y, lr.w, lr.h, 0, 0, lr.w, lr.h);
+      t.globalCompositeOperation = 'source-over';
       src = tmp;
+      sx = 0;
+      sy = 0;
     }
-    ctx.drawImage(src, layer.x, layer.y);
+    ctx.drawImage(src, sx, sy, lr.w, lr.h, layer.x + lr.x, layer.y + lr.y, lr.w, lr.h);
   }
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
 }
 
+// A folder in Pass Through mode at full opacity just draws its contents in place
+// (adjustments inside it affect everything below, as in Photoshop). Otherwise
+// the contents are combined on their own first, then blended in as one.
+let groupDepth = 0;
+function drawGroup(ctx, layers, group, w, h, clip) {
+  const plain = group.blend === 'pass-through' && group.opacity >= 1 && !(group.mask && group.maskEnabled);
+  if (plain) {
+    drawLayers(ctx, layers, w, h, clip, group);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    return;
+  }
+  const r = clip ? rectIntersect(rectRoundOut(clip), { x: 0, y: 0, w, h }) : { x: 0, y: 0, w, h };
+  if (!r) return;
+  const tmp = Scratch.get(`group-${groupDepth}`, w, h);
+  const t = ctxOf(tmp);
+  t.save();
+  t.beginPath();
+  t.rect(r.x, r.y, r.w, r.h);
+  t.clip();
+  t.clearRect(r.x, r.y, r.w, r.h);
+  groupDepth++;
+  try {
+    drawLayers(t, layers, w, h, r, group);
+  } finally {
+    groupDepth--;
+  }
+  if (group.mask && group.maskEnabled) {
+    t.globalCompositeOperation = 'destination-in';
+    t.drawImage(group.mask, group.x, group.y);
+  }
+  t.restore();
+  ctx.globalAlpha = group.opacity;
+  ctx.globalCompositeOperation = group.blend === 'pass-through' ? 'source-over' : group.blend;
+  ctx.drawImage(tmp, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+}
+
 // Adjustment layers re-color everything below them.
-function drawAdjustmentLayer(ctx, layer, w, h) {
-  const img = ctx.getImageData(0, 0, w, h);
+function drawAdjustmentLayer(ctx, layer, w, h, clip = null) {
+  const r = clip ? rectIntersect(rectRoundOut(clip), { x: 0, y: 0, w, h }) : { x: 0, y: 0, w, h };
+  if (!r) return;
+  const img = ctx.getImageData(r.x, r.y, r.w, r.h);
   applyAdjustment(layer.adjust.kind, img, layer.adjust.params);
-  const tmp = Scratch.get('composite-adjust', w, h);
+  const tmp = Scratch.get('composite-adjust', r.w, r.h);
   const t = ctxOf(tmp);
   t.putImageData(img, 0, 0);
   if (layer.mask && layer.maskEnabled) {
     t.globalCompositeOperation = 'destination-in';
-    t.drawImage(layer.mask, layer.x, layer.y);
+    t.drawImage(layer.mask, layer.x - r.x, layer.y - r.y);
+    t.globalCompositeOperation = 'source-over';
   }
   ctx.globalAlpha = layer.opacity;
   ctx.globalCompositeOperation = layer.blend === 'source-over' ? 'source-atop' : layer.blend;
-  ctx.drawImage(tmp, 0, 0);
+  ctx.drawImage(tmp, 0, 0, r.w, r.h, r.x, r.y, r.w, r.h);
 }
 
 // A new document-sized canvas with the given layers merged.

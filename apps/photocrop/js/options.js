@@ -24,6 +24,20 @@ const OB = {
   blend: (o, key = 'mode') => OB.select(key, 'Mode:', o, BLEND_MODES),
 };
 
+// Brush presets in the right-click brush settings. Values a tool doesn't have are skipped.
+const BRUSH_PRESETS = [
+  { name: 'Hard Round', size: 5, hardness: 100 },
+  { name: 'Hard Round', size: 20, hardness: 100 },
+  { name: 'Soft Round', size: 30, hardness: 0 },
+  { name: 'Soft Round', size: 100, hardness: 0 },
+  { name: 'Airbrush', size: 60, hardness: 0, flow: 15 },
+  { name: 'Marker', size: 25, hardness: 85, opacity: 80 },
+  { name: 'Ink', size: 6, hardness: 100, opacity: 100, flow: 100 },
+  { name: 'Sketch', size: 3, hardness: 100, opacity: 60 },
+  { name: 'Highlighter', size: 40, hardness: 100, opacity: 35, mode: 'multiply' },
+];
+const BRUSH_COLORS = ['#000000', '#ffffff', '#e53935', '#fb8c00', '#fdd835', '#43a047', '#00acc1', '#1e88e5', '#8e24aa', '#ec407a', '#795548', '#9e9e9e'];
+
 const OptionsBar = {
   init() {
     this.el = document.getElementById('options-bar');
@@ -47,7 +61,6 @@ const OptionsBar = {
   },
 
   content(id, o) {
-    const sizeOpts = (max = 2500) => OB.num('size', 'Size:', o, { min: 1, max, unit: 'px' });
     switch (id) {
       case 'move':
         return `${OB.check('autoSelect', 'Auto-Select', o)} ${OB.sep}
@@ -66,6 +79,21 @@ const OptionsBar = {
         return `${OB.modes(o)} ${OB.sep} ${OB.num('feather', 'Feather:', o, { min: 0, max: 250, unit: 'px' })}
           ${OB.sep}<button class="pbtn pbtn-sm" data-cmd="select-subject">Select Subject</button>
           ${id === 'lasso-poly' ? '<span class="ob-hint">Click to add points · double-click or Enter to close · Backspace removes a point</span>' : ''}`;
+      case 'quick-select':
+        return `<div class="ob-seg" role="group" aria-label="Selection mode">${[['new', 'selNew', 'New selection'], ['add', 'selAdd', 'Add to selection (Shift)'], ['subtract', 'selSub', 'Subtract from selection (Alt)']]
+            .map(([m, ic, t]) => `<button class="ob-icon${o.mode === m ? ' on' : ''}" data-mode="${m}" title="${t}">${icon(ic, 16)}</button>`).join('')}</div>
+          ${OB.sep} ${OB.brush(o)} ${OB.sep} ${OB.check('sampleAll', 'Sample All Layers', o)} ${OB.check('autoEnhance', 'Auto-Enhance', o)}
+          ${OB.sep}<button class="pbtn pbtn-sm" data-cmd="select-subject">Select Subject</button>
+          <span class="ob-hint">Paint over what you want; it grows to the edges. Alt-paint removes.</span>`;
+      case 'object-select':
+        return `${OB.modes(o)} ${OB.sep} ${OB.check('sampleAll', 'Sample All Layers', o)}
+          ${OB.sep}<button class="pbtn pbtn-sm" data-cmd="select-subject">Select Subject</button>
+          <span class="ob-hint">Drag a box around an object, or click one</span>`;
+      case 'subject-select':
+        return `${OB.modes(o)} ${OB.sep}<span class="ob-hint">Click anywhere to select the main subject. Shift-click adds, Alt-click subtracts.</span>`;
+      case 'pen':
+        return `${OB.modes(o)} ${OB.sep} ${OB.num('feather', 'Feather:', o, { min: 0, max: 250, unit: 'px' })}
+          <span class="ob-hint">Click to add points · drag for curves · click the first point to make a selection · Enter closes · Backspace removes a point · Esc cancels</span>`;
       case 'wand':
         return `${OB.modes(o)} ${OB.sep} ${OB.num('tolerance', 'Tolerance:', o, { min: 0, max: 255 })}
           ${OB.check('antiAlias', 'Anti-alias', o)} ${OB.check('contiguous', 'Contiguous', o)} ${OB.check('sampleAll', 'Sample All Layers', o)}
@@ -85,7 +113,7 @@ const OptionsBar = {
         return `${OB.brush(o)} ${OB.sep} ${OB.blend(o)} ${OB.num('opacity', 'Opacity:', o, { min: 1, max: 100, unit: '%' })}
           ${OB.num('flow', 'Flow:', o, { min: 1, max: 100, unit: '%' })} ${OB.check('pressure', 'Pen pressure for size', o)}`;
       case 'pencil':
-        return `${sizeOpts()} ${OB.sep} ${OB.blend(o)} ${OB.num('opacity', 'Opacity:', o, { min: 1, max: 100, unit: '%' })}`;
+        return `${OB.brush(o)} ${OB.sep} ${OB.blend(o)} ${OB.num('opacity', 'Opacity:', o, { min: 1, max: 100, unit: '%' })}`;
       case 'eraser':
         return `${OB.brush(o)} ${OB.sep} ${OB.num('opacity', 'Opacity:', o, { min: 1, max: 100, unit: '%' })} ${OB.num('flow', 'Flow:', o, { min: 1, max: 100, unit: '%' })}`;
       case 'clone':
@@ -238,42 +266,111 @@ const OptionsBar = {
     this.syncTransform();
   },
 
-  brushPopover(anchor, id) {
+  // Brush size, hardness, color and presets. Opens under the options-bar button,
+  // or at the pointer when you right-click the canvas with a brush tool.
+  brushPopover(anchor, id, at = null) {
     document.querySelector('.brush-pop')?.remove();
     const o = Tools.o(id);
+    const def = Tools.defs[id];
+    const has = (k) => o[k] != null;
     const pop = document.createElement('div');
     pop.className = 'brush-pop';
-    const presets = [[1, 100], [5, 100], [9, 100], [13, 0], [19, 0], [30, 0], [45, 0], [65, 0], [100, 0], [200, 0], [30, 100], [60, 100]];
+    const range = (k, label, min, max, unit, rmax = max) => `
+      <div class="prow prow-range"><label class="prow-label">${label}</label><span class="pnum"><input type="number" data-k="${k}" min="${min}" max="${max}" value="${o[k]}"><em>${unit}</em></span>
+        <input type="range" class="prange" data-k="${k}" min="${min}" max="${rmax}" value="${Math.min(o[k], rmax)}"></div>`;
+    const dot = (p) => {
+      const d = Math.min(26, Math.max(3, Math.sqrt(p.size) * 3));
+      return `<span class="bp-dotbox"><span class="bp-dot${(p.hardness ?? 100) < 50 ? ' soft' : ''}" style="width:${d}px;height:${d}px;opacity:${(p.opacity ?? 100) / 100}"></span></span>`;
+    };
+    const presets = () => [...BRUSH_PRESETS, ...App.brushPresets.map((p, i) => ({ ...p, custom: i }))];
+    const paints = def.paints && !['quick-select', 'eraser'].includes(id) && !def.noColor;
     pop.innerHTML = `
-      <div class="prow prow-range"><label class="prow-label">Size</label><span class="pnum"><input type="number" data-k="size" min="1" max="2500" value="${o.size}"><em>px</em></span>
-        <input type="range" class="prange" data-k="size" min="1" max="500" value="${Math.min(o.size, 500)}"></div>
-      ${o.hardness != null ? `<div class="prow prow-range"><label class="prow-label">Hardness</label><span class="pnum"><input type="number" data-k="hardness" min="0" max="100" value="${o.hardness}"><em>%</em></span>
-        <input type="range" class="prange" data-k="hardness" min="0" max="100" value="${o.hardness}"></div>` : ''}
-      <div class="brush-presets">${presets.map(([s, h]) => `<button data-preset="${s},${h}" title="${h ? 'Hard' : 'Soft'} Round ${s}"><span style="width:${Math.min(28, Math.max(3, Math.sqrt(s) * 3))}px;height:${Math.min(28, Math.max(3, Math.sqrt(s) * 3))}px" class="${h ? '' : 'soft'}"></span><em>${s}</em></button>`).join('')}</div>`;
+      <div class="bp-head">${icon(def.icon, 14)} ${esc(def.name.replace(' Tool', ''))}</div>
+      ${range('size', 'Size', 1, 2500, 'px', 500)}
+      ${has('hardness') ? range('hardness', 'Hardness', 0, 100, '%') : ''}
+      ${has('opacity') ? range('opacity', 'Opacity', 1, 100, '%') : ''}
+      ${has('flow') ? range('flow', 'Flow', 1, 100, '%') : ''}
+      ${paints ? `<div class="bp-colors"><label class="bp-fg" title="Brush color (foreground)"><input type="color" data-fg value="${rgbToHex(App.fg)}"></label>
+        ${BRUSH_COLORS.map((c) => `<button class="bp-swatch" data-color="${c}" style="background:${c}" title="${c}"></button>`).join('')}</div>` : ''}
+      <div class="bp-presets-head">Presets<span class="tl-spacer"></span><button class="pbtn pbtn-sm" data-save>Save current…</button></div>
+      <div class="bp-presets">${presets().map((p, i) => `<button class="bp-preset" data-preset="${i}" title="${esc(p.name)}">${dot(p)}<span>${esc(p.name)}</span><em>${p.size}</em>${p.custom != null ? `<i data-del="${p.custom}" title="Delete preset">${icon('x', 10)}</i>` : ''}</button>`).join('')}</div>
+      ${at ? '<button class="bp-more" data-more>More tools and commands…</button>' : ''}`;
     document.getElementById('overlay-layer').append(pop);
-    const r = anchor.getBoundingClientRect();
-    pop.style.left = `${r.left}px`;
-    pop.style.top = `${r.bottom + 4}px`;
+    // Place it, keeping it on screen.
+    const box = pop.getBoundingClientRect();
+    const r = anchor ? anchor.getBoundingClientRect() : { left: at.x, bottom: at.y };
+    pop.style.left = `${clamp(r.left, 8, innerWidth - box.width - 8)}px`;
+    pop.style.top = `${clamp(r.bottom + 4, 8, innerHeight - box.height - 8)}px`;
+
+    const sync = () => {
+      for (const x of pop.querySelectorAll('[data-k]')) if (x !== document.activeElement) x.value = Math.min(o[x.dataset.k], +x.max);
+      if (anchor) {
+        anchor.querySelector('span:nth-child(2)').textContent = o.size;
+        anchor.querySelector('.ob-brush-dot').classList.toggle('soft', (o.hardness ?? 100) < 50);
+      } else this.render();
+    };
     const set = (k, v) => {
-      App.setToolOption(k, v);
-      pop.querySelectorAll(`[data-k="${k}"]`).forEach((x) => { if (x !== document.activeElement) x.value = v; });
-      anchor.querySelector('span:nth-child(2)').textContent = Tools.o(id).size;
-      anchor.querySelector('.ob-brush-dot').classList.toggle('soft', (Tools.o(id).hardness ?? 100) < 50);
+      if (!has(k)) return;
+      o[k] = v;
+      App.savePrefs();
+      Tools.updateCursor();
+      App.requestRender();
     };
     pop.addEventListener('input', (e) => {
       const k = e.target.dataset.k;
-      if (k) set(k, clamp(+e.target.value, +e.target.min, +e.target.max));
+      if (k) { set(k, clamp(+e.target.value, +e.target.min, +e.target.max)); sync(); }
+      if (e.target.dataset.fg != null) App.setColor('fg', hexToRgb(e.target.value));
     });
-    pop.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => {
-      const [s, h] = b.dataset.preset.split(',').map(Number);
-      set('size', s);
-      if (o.hardness != null) set('hardness', h);
-    }));
+    pop.addEventListener('click', (e) => {
+      const del = e.target.closest('[data-del]');
+      if (del) {
+        App.brushPresets.splice(+del.dataset.del, 1);
+        App.savePrefs();
+        this.brushPopover(anchor, id, at);
+        return;
+      }
+      const pre = e.target.closest('[data-preset]');
+      if (pre) {
+        const p = presets()[+pre.dataset.preset];
+        for (const k of ['size', 'hardness', 'opacity', 'flow', 'mode']) if (p[k] != null) set(k, p[k]);
+        sync();
+        return;
+      }
+      const sw = e.target.closest('[data-color]');
+      if (sw) {
+        App.setColor('fg', hexToRgb(sw.dataset.color));
+        pop.querySelector('[data-fg]').value = sw.dataset.color;
+        return;
+      }
+      if (e.target.closest('[data-save]')) {
+        const head = pop.querySelector('.bp-presets-head');
+        head.innerHTML = '<input class="pinput" data-name maxlength="24" placeholder="Preset name"><button class="pbtn pbtn-sm pbtn-primary" data-keep>Save</button>';
+        const input = head.querySelector('[data-name]');
+        input.focus();
+        const keep = () => {
+          const name = input.value.trim() || `Brush ${App.brushPresets.length + 1}`;
+          App.brushPresets.push(Object.fromEntries([['name', name], ...['size', 'hardness', 'opacity', 'flow', 'mode'].filter(has).map((k) => [k, o[k]])]));
+          App.savePrefs();
+          this.brushPopover(anchor, id, at);
+        };
+        head.querySelector('[data-keep]').addEventListener('click', keep);
+        input.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') keep(); if (ev.key === 'Escape') this.brushPopover(anchor, id, at); });
+        return;
+      }
+      if (e.target.closest('[data-more]')) {
+        pop.remove();
+        Commands.contextMenu(at.x, at.y);
+      }
+    });
     const close = (e) => {
-      if (pop.contains(e.target) || anchor.contains(e.target)) return;
+      if (e.type === 'keydown' ? e.key !== 'Escape' : pop.contains(e.target) || anchor?.contains(e.target)) return;
       pop.remove();
       document.removeEventListener('pointerdown', close, true);
+      document.removeEventListener('keydown', close, true);
     };
-    setTimeout(() => document.addEventListener('pointerdown', close, true));
+    setTimeout(() => {
+      document.addEventListener('pointerdown', close, true);
+      document.addEventListener('keydown', close, true);
+    });
   },
 };

@@ -41,11 +41,12 @@ const MENUBAR = [
     cmd('remove-background'),
   ]],
   ['Layer', () => [
-    sub('New', () => [cmd('new-layer'), cmd('layer-via-copy'), cmd('layer-via-cut')]),
+    sub('New', () => [cmd('new-layer'), cmd('new-group'), cmd('layer-via-copy'), cmd('layer-via-cut')]),
     cmd('duplicate-layer'), cmd('delete-layer'), cmd('rename-layer'), SEP,
     sub('New Adjustment Layer', () => Object.entries(ADJUSTMENTS).map(([k, d]) => ({ label: `${d.name}…`, disabled: !App.doc, run: () => LayerOps.newAdjustment(App.doc, k) }))), SEP,
     sub('Layer Mask', () => [cmd('mask-reveal-all'), cmd('mask-hide-all'), cmd('mask-reveal-sel'), cmd('mask-hide-sel'), SEP, cmd('delete-mask'), cmd('apply-mask'), SEP, cmd('toggle-mask')]),
     sub('Rasterize', () => [cmd('rasterize-type')]), SEP,
+    cmd('group-layers'), cmd('ungroup'), SEP,
     sub('Arrange', () => [cmd('bring-front'), cmd('bring-forward'), cmd('send-backward'), cmd('send-back')]),
     cmd('lock-layer'), SEP,
     cmd('merge-down'), cmd('merge-visible'), cmd('flatten'),
@@ -62,7 +63,8 @@ const MENUBAR = [
   ]],
   ['View', () => [
     cmd('zoom-in'), cmd('zoom-out'), cmd('fit-screen'), cmd('fill-screen'), cmd('actual-pixels'), SEP,
-    cmd('toggle-extras'), cmd('toggle-grid'), cmd('toggle-rulers'), SEP,
+    cmd('toggle-extras'), sub('Show', () => [cmd('toggle-grid'), cmd('toggle-thirds'), cmd('toggle-smart-guides')]), cmd('toggle-rulers'), SEP,
+    cmd('toggle-snap'), SEP,
     cmd('toggle-panels'),
   ]],
   ['Window', () => [

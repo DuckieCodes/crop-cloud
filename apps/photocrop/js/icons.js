@@ -3,6 +3,10 @@ const FILL = 'fill="currentColor" stroke="none"';
 const GRADIENT_BARS = `<rect x="3" y="5" width="18" height="14" rx="1.5"/><rect x="5" y="7" width="4" height="10" ${FILL}/><rect x="9" y="7" width="4" height="10" ${FILL} opacity=".55"/><rect x="13" y="7" width="4" height="10" ${FILL} opacity=".25"/>`;
 
 Object.assign(ICONS, {
+  pen: '<path d="m12 19 7-7 3 3-7 7-3-3z"/><path d="m18 13-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="m2 2 7.59 7.59"/><circle cx="11" cy="11" r="2"/>',
+  quickSelect: '<path d="m10.5 10.5 7.2-7.2a2.4 2.4 0 1 1 3.4 3.4l-7.2 7.2"/><path d="m10.5 10.5 3.4 3.4"/><circle cx="8" cy="16" r="5" stroke-dasharray="2.2 2"/>',
+  objectSelect: '<rect x="3" y="3" width="18" height="18" rx="1" stroke-dasharray="3 2.4"/><circle cx="12" cy="10" r="2.6"/><path d="M7.4 18c.7-2.6 2.5-4 4.6-4s3.9 1.4 4.6 4"/>',
+  subjectSelect: '<circle cx="10" cy="8" r="3.2"/><path d="M3.5 21c.8-3.9 3.4-6 6.5-6s5.7 2.1 6.5 6"/><path d="M19 2.5v4.5M16.75 4.75h4.5"/>',
   move: '<path d="M12 3v18M3 12h18"/><path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>',
   marqueeRect: '<rect x="4" y="5" width="16" height="14" stroke-dasharray="2.6 2.4"/>',
   marqueeEllipse: '<ellipse cx="12" cy="12" rx="8.5" ry="7" stroke-dasharray="2.6 2.4"/>',

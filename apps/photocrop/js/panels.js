@@ -324,6 +324,21 @@ const PropertiesPanel = {
     const layer = doc.active;
     if (Transform.active) { el.innerHTML = '<p class="panel-hint">Free Transform: drag the handles, then press Enter to apply or Esc to cancel.</p>'; return; }
     if (layer?.type === 'adjustment') { this.renderAdjustment(el, doc, layer); return; }
+    if (layer?.type === 'group') {
+      const inside = descendantsOf(doc.layers, layer).filter((l) => l.type !== 'group').length;
+      const r = contentRect(doc.layers, layer);
+      el.innerHTML = `
+        <div class="props-head">${icon('folder', 15)} Group</div>
+        <p class="panel-hint">${inside} layer${inside === 1 ? '' : 's'} inside${r ? ` · ${Math.round(r.w)} × ${Math.round(r.h)} px at ${Math.round(r.x)}, ${Math.round(r.y)}` : ''}.
+          Pass Through lets adjustments inside affect the layers below; any other blend mode or opacity combines the group first.</p>
+        <div class="props-row">
+          <button class="pbtn pbtn-sm" data-cmd="ungroup">Ungroup</button>
+          <button class="pbtn pbtn-sm" data-cmd="merge-down">Merge Group</button>
+          <button class="pbtn pbtn-sm" data-cmd="duplicate-layer">Duplicate</button>
+        </div>`;
+      el.querySelectorAll('[data-cmd]').forEach((btn) => btn.addEventListener('click', () => Commands.run(btn.dataset.cmd)));
+      return;
+    }
     if (layer?.type === 'text') { this.renderText(el, doc, layer); return; }
     const b = layer?.bounds;
     el.innerHTML = `
@@ -471,7 +486,7 @@ function drawThumb(canvas, doc, draw) {
 
 const LayersPanel = {
   menu() {
-    return ['new-layer', 'duplicate-layer', 'delete-layer', { sep: true }, 'merge-down', 'merge-visible', 'flatten', { sep: true }, 'add-mask', 'delete-mask', 'apply-mask', { sep: true }, 'rasterize-type']
+    return ['new-layer', 'new-group', 'duplicate-layer', 'delete-layer', { sep: true }, 'group-layers', 'ungroup', { sep: true }, 'merge-down', 'merge-visible', 'flatten', { sep: true }, 'add-mask', 'delete-mask', 'apply-mask', { sep: true }, 'rasterize-type']
       .map((x) => (typeof x === 'string' ? Commands.item(x) : x));
   },
 
@@ -481,16 +496,17 @@ const LayersPanel = {
     const disabled = !doc || !layer ? 'disabled' : '';
     el.innerHTML = `
       <div class="layers-top">
-        <select class="pselect" data-blend ${disabled} aria-label="Blend mode">${blendOptions(layer?.blend || 'source-over')}</select>
+        <select class="pselect" data-blend ${disabled} aria-label="Blend mode">${layer?.type === 'group' ? `<option value="pass-through" ${layer.blend === 'pass-through' ? 'selected' : ''}>Pass Through</option>` : ''}${blendOptions(layer?.blend || 'source-over')}</select>
         <label class="layers-opacity"><span class="scrub-label">Opacity:</span><span class="pnum"><input type="number" data-opacity min="0" max="100" value="${layer ? Math.round(layer.opacity * 100) : 100}" ${disabled}><em>%</em></span></label>
       </div>
       <div class="layers-lock"><span>Lock:</span>
         <button class="picon-btn${layer?.locked ? ' on' : ''}" data-lock title="Lock all" ${disabled}>${icon('lock', 13)}</button>
       </div>
-      <div class="layers-list" role="list">${doc ? [...doc.layers].reverse().map((l) => this.row(doc, l)).join('') : ''}</div>
+      <div class="layers-list" role="list">${doc ? [...doc.layers].reverse().filter((l) => !ancestorsOf(doc.layers, l).some((g) => g.collapsed)).map((l) => this.row(doc, l)).join('') : ''}</div>
       <div class="layers-foot">
         <button class="picon-btn" data-cmd="add-mask" title="Add layer mask" ${disabled}>${icon('mask', 15)}</button>
         <button class="picon-btn" data-adj title="Create new fill or adjustment layer" ${doc ? '' : 'disabled'}>${icon('adjust', 15)}</button>
+        <button class="picon-btn" data-cmd="new-group" title="Create a new group (folder)" ${doc ? '' : 'disabled'}>${icon('folder', 15)}</button>
         <button class="picon-btn" data-cmd="new-layer" title="Create a new layer (Ctrl+Shift+N)" ${doc ? '' : 'disabled'}>${icon('newLayer', 15)}</button>
         <button class="picon-btn" data-cmd="delete-layer" title="Delete layer" ${disabled}>${icon('trash', 15)}</button>
       </div>`;
@@ -515,6 +531,7 @@ const LayersPanel = {
       }
       row.addEventListener('click', (e) => {
         const act = e.target.closest('[data-act]')?.dataset.act;
+        if (act === 'toggle') { LayerOps.toggleCollapsed(doc, l); return; }
         if (act === 'eye') {
           if (e.altKey) LayerOps.solo(doc, l);
           else doc.history.step(l.visible ? 'Hide Layer' : 'Show Layer', 'eye', () => { l.visible = !l.visible; });
@@ -544,22 +561,29 @@ const LayersPanel = {
         doc.select(l);
         Menus.open(this.menu(), e.clientX, e.clientY);
       });
-      // Drag to reorder.
+      // Drag to reorder. On a group, the middle of the row drops into it.
+      const dropWhere = (e) => {
+        const r = row.getBoundingClientRect();
+        const f = (e.clientY - r.top) / r.height;
+        if (l.type === 'group' && (f > 0.3 && (f < 0.7 || !l.collapsed))) return 'into';
+        return f < 0.5 ? 'above' : 'below';
+      };
       row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-layer', l.id); e.dataTransfer.effectAllowed = 'move'; });
       row.addEventListener('dragover', (e) => {
         if (!e.dataTransfer.types.includes('text/x-layer')) return;
         e.preventDefault();
-        const r = row.getBoundingClientRect();
-        row.classList.toggle('drop-above', e.clientY < r.top + r.height / 2);
-        row.classList.toggle('drop-below', e.clientY >= r.top + r.height / 2);
+        const where = dropWhere(e);
+        row.classList.toggle('drop-above', where === 'above');
+        row.classList.toggle('drop-below', where === 'below');
+        row.classList.toggle('drop-into', where === 'into');
       });
-      row.addEventListener('dragleave', () => row.classList.remove('drop-above', 'drop-below'));
+      row.addEventListener('dragleave', () => row.classList.remove('drop-above', 'drop-below', 'drop-into'));
       row.addEventListener('drop', (e) => {
         e.preventDefault();
-        const above = row.classList.contains('drop-above');
-        row.classList.remove('drop-above', 'drop-below');
+        const where = dropWhere(e);
+        row.classList.remove('drop-above', 'drop-below', 'drop-into');
         const moving = doc.layers.find((x) => x.id === e.dataTransfer.getData('text/x-layer'));
-        if (moving && moving !== l) LayerOps.reorder(doc, moving, l, above);
+        if (moving && moving !== l) LayerOps.reorder(doc, moving, l, where);
       });
     });
 
@@ -569,6 +593,7 @@ const LayersPanel = {
       e.preventDefault();
       Menus.open([
         Commands.item('new-layer'),
+        Commands.item('new-group'),
         { label: 'New Adjustment Layer', submenu: () => Object.entries(ADJUSTMENTS).map(([k, d]) => ({ label: `${d.name}…`, run: () => LayerOps.newAdjustment(doc, k) })) },
         Commands.item('paste'),
         { sep: true },
@@ -603,13 +628,26 @@ const LayersPanel = {
 
   row(doc, l) {
     const active = l.id === doc.activeId;
+    const depth = ancestorsOf(doc.layers, l).length;
+    const shown = isShown(doc.layers, l);
+    if (l.type === 'group') {
+      return `
+      <div class="layer-row group-row${active ? ' active' : ''}${shown ? '' : ' hidden-layer'}" data-id="${l.id}" draggable="true" role="listitem" style="--depth:${depth}">
+        <button class="layer-eye" data-act="eye" aria-label="${l.visible ? 'Hide' : 'Show'} group" title="Toggle visibility (Alt-click: show only this)">${l.visible ? icon('eye', 14) : ''}</button>
+        <button class="layer-twisty" data-act="toggle" aria-label="${l.collapsed ? 'Open' : 'Close'} group" aria-expanded="${!l.collapsed}">${icon(l.collapsed ? 'chevronRight' : 'chevronDown', 12)}</button>
+        <span class="thumb thumb-icon thumb-folder" data-act="thumb">${icon('folder', 18)}</span>
+        ${l.mask ? `<span class="layer-link">${icon('link', 10)}</span><span class="thumb mask-thumb${active && doc.target === 'mask' ? ' target' : ''}${l.maskEnabled ? '' : ' disabled'}" data-act="mask" title="Group mask (Shift-click to disable)"><canvas></canvas></span>` : ''}
+        <span class="layer-name">${esc(l.name)}</span>
+        ${l.locked ? `<span class="layer-lock">${icon('lock', 12)}</span>` : ''}
+      </div>`;
+    }
     const thumb = l.type === 'text'
       ? `<span class="thumb thumb-icon${active && doc.target === 'pixels' ? ' target' : ''}" data-act="thumb">${icon('type', 16)}</span>`
       : l.type === 'adjustment'
         ? `<span class="thumb thumb-icon" data-act="thumb">${icon(ADJUSTMENTS[l.adjust.kind].icon, 16)}</span>`
         : `<span class="thumb${active && doc.target === 'pixels' ? ' target' : ''}" data-act="thumb"><canvas></canvas></span>`;
     return `
-      <div class="layer-row${active ? ' active' : ''}${l.visible ? '' : ' hidden-layer'}" data-id="${l.id}" draggable="true" role="listitem">
+      <div class="layer-row${active ? ' active' : ''}${shown ? '' : ' hidden-layer'}" data-id="${l.id}" draggable="true" role="listitem" style="--depth:${depth}">
         <button class="layer-eye" data-act="eye" aria-label="${l.visible ? 'Hide' : 'Show'} layer" title="Toggle visibility (Alt-click: show only this)">${l.visible ? icon('eye', 14) : ''}</button>
         ${thumb}
         ${l.mask ? `<span class="layer-link">${icon('link', 10)}</span><span class="thumb mask-thumb${active && doc.target === 'mask' ? ' target' : ''}${l.maskEnabled ? '' : ' disabled'}" data-act="mask" title="Layer mask (Shift-click to disable)"><canvas></canvas></span>` : ''}

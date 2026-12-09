@@ -7,6 +7,8 @@ function paintTarget(doc, { allowMask = true } = {}) {
   if (!layer) { toast('Select a layer first.'); return null; }
   if (!layer.visible) { toast('The target layer is hidden. Show it to edit it.'); return null; }
   if (layer.locked) { toast('This layer is locked.'); return null; }
+  if (layer.type === 'group') { toast('That\'s a group. Pick a layer inside it to paint on (or make a new layer).'); return null; }
+  if (!isShown(doc.layers, layer)) { toast('This layer is inside a hidden group. Show the group to edit it.'); return null; }
   if (doc.target === 'mask' && layer.mask) {
     if (!allowMask) { toast("This tool doesn't work on layer masks."); return null; }
     return { layer, mask: true };
@@ -135,7 +137,8 @@ class Stroke {
     if (!r) return;
     this.compose(r);
     this.doc.history.touch(this.canvas, r);
-    this.doc.invalidate();
+    const { layer } = this.t;
+    this.doc.invalidate({ x: r.x + layer.x, y: r.y + layer.y, w: r.w, h: r.h });
   }
 
   compose(r) {
@@ -231,7 +234,7 @@ Tools.define('brush', strokeTool({
 
 Tools.define('pencil', strokeTool({
   name: 'Pencil Tool', key: 'B', icon: 'pencil', altSamples: true,
-  options: { size: 1, opacity: 100, mode: 'source-over' },
+  options: { size: 4, opacity: 100, mode: 'source-over' },
   strokeExtra: () => ({ pencil: true, hardness: 1, flow: 1 }),
 }));
 

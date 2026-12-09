@@ -14,7 +14,7 @@ const View = {
   init() {
     this.area = document.getElementById('canvas-area');
     this.stage = document.getElementById('stage');
-    this.ctx = this.stage.getContext('2d');
+    this.ctx = ctxOf(this.stage);
     this.rulerTop = document.getElementById('ruler-top');
     this.rulerLeft = document.getElementById('ruler-left');
 
@@ -94,6 +94,40 @@ const View = {
   },
 
   // ---------- Drawing ----------
+  // Zoomed out, the composite is drawn from a copy reduced to the nearest power of
+  // two at or above the zoom. Shrinking a big photo to the screen every frame is
+  // the slow part of painting, so the copy is only updated where pixels changed.
+  displaySource(doc, zoom) {
+    const s = zoom < 1 ? 2 ** Math.ceil(Math.log2(zoom)) : 1;
+    if (s >= 1 || doc.width * doc.height < 4e6) return doc.composite;
+    let d = doc.display;
+    if (!d || d.s !== s) {
+      const c = makeCanvas(doc.width * s, doc.height * s);
+      const x = ctxOf(c);
+      x.imageSmoothingQuality = 'high';
+      x.drawImage(doc.composite, 0, 0, c.width, c.height);
+      d = doc.display = { s, canvas: c };
+    }
+    return d.canvas;
+  },
+
+  // The composite changed (rect in document space, or null for everything).
+  compositeChanged(doc, r) {
+    const d = doc.display;
+    if (!d) return;
+    if (!r) { doc.display = null; return; }
+    const k = 1 / d.s;
+    // Whole display pixels, so source and destination line up exactly.
+    const dx = Math.floor(r.x / k), dy = Math.floor(r.y / k);
+    const dw = Math.min(d.canvas.width, Math.ceil((r.x + r.w) / k)) - dx;
+    const dh = Math.min(d.canvas.height, Math.ceil((r.y + r.h) / k)) - dy;
+    if (dw <= 0 || dh <= 0) return;
+    const x = ctxOf(d.canvas);
+    x.imageSmoothingQuality = 'high';
+    x.clearRect(dx, dy, dw, dh);
+    x.drawImage(doc.composite, dx * k, dy * k, Math.min(dw * k, doc.width - dx * k), Math.min(dh * k, doc.height - dy * k), dx, dy, dw, dh);
+  },
+
   draw() {
     const doc = App.doc;
     const { w, h } = this.size();
@@ -128,10 +162,11 @@ const View = {
 
     ctx.imageSmoothingEnabled = zoom < 1;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(doc.composite, ox, oy, dw, dh);
+    ctx.drawImage(this.displaySource(doc, zoom), ox, oy, dw, dh);
     ctx.imageSmoothingEnabled = true;
 
     if (App.showGrid) this.drawGrid(ctx, doc);
+    if (App.showThirds) this.drawThirds(ctx, doc);
     if (zoom >= 8 && App.showExtras) this.drawPixelGrid(ctx, doc, w, h);
 
     // Overlays in document space.
@@ -157,6 +192,33 @@ const View = {
     ctx.strokeStyle = '#000';
     ctx.stroke(path);
     ctx.setLineDash([]);
+  },
+
+  // Rule of thirds: lines a third of the way across and down the canvas.
+  drawThirds(ctx, doc) {
+    const { zoom, ox, oy } = doc.view;
+    const w = doc.width * zoom, h = doc.height * zoom;
+    ctx.save();
+    ctx.beginPath();
+    for (const k of [1, 2]) {
+      const x = Math.round(ox + (w * k) / 3) + 0.5, y = Math.round(oy + (h * k) / 3) + 0.5;
+      ctx.moveTo(x, oy); ctx.lineTo(x, oy + h);
+      ctx.moveTo(ox, y); ctx.lineTo(ox + w, y);
+    }
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,.35)';
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255,255,255,.85)';
+    ctx.stroke();
+    // Where the lines cross: the strongest places for a subject.
+    ctx.fillStyle = 'rgba(255,255,255,.9)';
+    for (const i of [1, 2]) for (const j of [1, 2]) {
+      ctx.beginPath();
+      ctx.arc(ox + (w * i) / 3, oy + (h * j) / 3, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   },
 
   drawGrid(ctx, doc) {

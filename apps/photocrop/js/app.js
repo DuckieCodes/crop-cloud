@@ -1,6 +1,6 @@
 // PhotoCrop app controller: documents, files, preferences, keyboard and startup.
 
-const PHOTOCROP_VERSION = '0.2.0';
+const PHOTOCROP_VERSION = '0.3.0';
 const PREFS_KEY = 'photocrop.prefs';
 
 // Keys as Photoshop names them, independent of keyboard layout where possible.
@@ -38,6 +38,7 @@ function serializeDoc(doc) {
     height: doc.height,
     dpi: doc.dpi,
     layers: doc.layers.map((l) => ({
+      id: l.id, parentId: l.parentId, collapsed: l.collapsed,
       type: l.type, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend, locked: l.locked,
       x: l.x, y: l.y, maskEnabled: l.maskEnabled, text: l.text, adjust: l.adjust,
       image: l.canvas && l.type === 'raster' ? l.canvas.toDataURL('image/png') : null,
@@ -57,6 +58,7 @@ async function loadProject(text, name) {
   for (const e of data.layers) {
     const layer = new Layer({ type: e.type, name: e.name, x: e.x, y: e.y, text: e.text, adjust: e.adjust });
     Object.assign(layer, { visible: e.visible, opacity: e.opacity, blend: e.blend, locked: e.locked, maskEnabled: e.maskEnabled });
+    if (e.id) Object.assign(layer, { id: e.id, parentId: e.parentId || null, collapsed: !!e.collapsed });
     if (e.image) layer.canvas = await dataUrlToCanvas(e.image);
     if (e.type === 'text') renderText(layer);
     if (e.mask) layer.mask = await dataUrlToCanvas(e.mask);
@@ -83,6 +85,10 @@ const App = {
   showRulers: false,
   showGrid: false,
   showExtras: true,
+  showThirds: false,
+  smartGuides: true,
+  snap: true,
+  brushPresets: [],
   theme: 'dark',
   untitled: 0,
   frame: 0,
@@ -117,6 +123,12 @@ const App = {
     this.panels = p.panels || {};
     this.showRulers = !!p.showRulers;
     this.showGrid = !!p.showGrid;
+    this.showThirds = !!p.showThirds;
+    this.smartGuides = p.smartGuides ?? true;
+    this.snap = p.snap ?? true;
+    this.brushPresets = Array.isArray(p.brushPresets) ? p.brushPresets : [];
+    // 0.3.0: a 1 px pencil was invisible on zoomed-out photos, so the default is 4 px now.
+    if (!p.prefsVersion && this.toolOptions.pencil?.size === 1) this.toolOptions.pencil.size = 4;
     this.savedTool = p.tool;
     const hubTheme = Store.setting('theme');
     this.theme = p.theme || (hubTheme === 'light' || (hubTheme === 'system' && !matchMedia('(prefers-color-scheme: dark)').matches) ? 'light' : 'dark');
@@ -127,8 +139,9 @@ const App = {
     this.saveTimer = setTimeout(() => {
       try {
         localStorage.setItem(PREFS_KEY, JSON.stringify({
-          fg: this.fg, bg: this.bg, toolOptions: this.toolOptions, panels: this.panels,
-          showRulers: this.showRulers, showGrid: this.showGrid, theme: this.theme, tool: Tools.current,
+          prefsVersion: 2, fg: this.fg, bg: this.bg, toolOptions: this.toolOptions, panels: this.panels,
+          showRulers: this.showRulers, showGrid: this.showGrid, showThirds: this.showThirds, smartGuides: this.smartGuides, snap: this.snap,
+          brushPresets: this.brushPresets, theme: this.theme, tool: Tools.current,
         }));
       } catch { /* storage full or blocked */ }
     }, 300);

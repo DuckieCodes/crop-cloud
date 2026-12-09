@@ -10,6 +10,7 @@ const Transform = {
     if (!layer) return;
     if (layer.locked) { toast('This layer is locked.'); return; }
     if (layer.type === 'adjustment') { toast("Adjustment layers can't be transformed."); return; }
+    if (layer.type === 'group') { toast('Free Transform works on one layer at a time. Use the Move tool to move a whole group.'); return; }
     App.finishEditing();
     doc.history.begin('Free Transform', 'transform');
     if (layer.type === 'text') {

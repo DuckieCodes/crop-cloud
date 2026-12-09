@@ -295,9 +295,31 @@ function cloneLayer(l) {
     text: l.text && { ...l.text },
     adjust: l.adjust && structuredClone(l.adjust),
   });
-  Object.assign(c, { visible: l.visible, opacity: l.opacity, blend: l.blend, maskEnabled: l.maskEnabled });
+  Object.assign(c, { visible: l.visible, opacity: l.opacity, blend: l.blend, maskEnabled: l.maskEnabled, collapsed: l.collapsed });
   if (l.mask) c.mask = cloneCanvas(l.mask);
   return c;
+}
+
+// Copies of a layer or a whole folder, with the folder links pointing at the copies.
+function cloneBlock(layers, layer) {
+  const block = blockOf(layers, layer);
+  const ids = new Map();
+  const copies = block.map((l) => {
+    const c = cloneLayer(l);
+    ids.set(l.id, c);
+    return c;
+  });
+  block.forEach((l, i) => { copies[i].parentId = ids.get(l.parentId)?.id ?? l.parentId; });
+  return copies;
+}
+
+// Move a layer (with its folder contents) so its block starts at index `to` of the
+// list without it, inside `parentId`.
+function moveBlock(doc, layer, to, parentId) {
+  const block = blockOf(doc.layers, layer);
+  doc.layers = doc.layers.filter((l) => !block.includes(l));
+  layer.parentId = parentId;
+  doc.layers.splice(clamp(to, 0, doc.layers.length), 0, ...block);
 }
 
 const LayerOps = {
@@ -310,19 +332,76 @@ const LayerOps = {
     const l = doc.active;
     if (!l) return;
     App.finishEditing();
-    doc.history.step('Duplicate Layer', 'layers', () => {
-      const c = cloneLayer(l);
-      c.name = `${l.name} copy`;
-      doc.addLayer(c, l);
+    doc.history.step(l.type === 'group' ? 'Duplicate Group' : 'Duplicate Layer', 'layers', () => {
+      const copies = cloneBlock(doc.layers, l);
+      const top = copies[copies.length - 1];
+      top.name = `${l.name} copy`;
+      doc.layers.splice(doc.layers.indexOf(l) + 1, 0, ...copies);
+      doc.select(top);
+      doc.invalidate();
     });
   },
 
   remove(doc) {
     const l = doc.active;
     if (!l) return;
-    if (doc.layers.length <= 1) { toast('A document needs at least one layer.'); return; }
+    const block = blockOf(doc.layers, l);
+    if (!doc.layers.some((x) => x.type !== 'group' && !block.includes(x))) { toast('A document needs at least one layer.'); return; }
     App.finishEditing();
-    doc.history.step('Delete Layer', 'trash', () => doc.removeLayer(l));
+    const inside = block.length - 1;
+    doc.history.step(l.type === 'group' ? 'Delete Group' : 'Delete Layer', 'trash', () => doc.removeLayer(l));
+    if (inside) toast(`Deleted "${l.name}" and the ${inside} layer${inside === 1 ? '' : 's'} in it. Ctrl+Z brings them back.`);
+  },
+
+  // ---------- Folders ----------
+  newGroup(doc) {
+    App.finishEditing();
+    doc.history.step('New Group', 'folder', () => {
+      doc.addLayer(new Layer({ type: 'group', name: doc.nextLayerName('Group') }));
+    });
+  },
+
+  // Ctrl+G: put the active layer (or folder) into a new folder.
+  group(doc) {
+    const l = doc.active;
+    if (!l) return;
+    App.finishEditing();
+    doc.history.step('Group Layers', 'folder', () => {
+      const g = new Layer({ type: 'group', name: doc.nextLayerName('Group') });
+      g.parentId = l.parentId;
+      doc.layers.splice(doc.layers.indexOf(l) + 1, 0, g);
+      l.parentId = g.id;
+      doc.select(g);
+      doc.invalidate();
+    });
+  },
+
+  // Ctrl+Shift+G: on a folder, take everything out of it and remove it; on a layer
+  // inside a folder, move it out to just above the folder.
+  ungroup(doc) {
+    const l = doc.active;
+    if (!l) return;
+    if (l.type === 'group') {
+      doc.history.step('Ungroup Layers', 'folder', () => {
+        const kids = childrenOf(doc.layers, l);
+        for (const c of kids) c.parentId = l.parentId;
+        doc.layers.splice(doc.layers.indexOf(l), 1);
+        doc.select(kids[kids.length - 1] || null);
+        doc.invalidate();
+      });
+    } else if (l.parentId) {
+      const g = doc.layers.find((x) => x.id === l.parentId);
+      doc.history.step('Release from Group', 'folder', () => {
+        moveBlock(doc, l, doc.layers.indexOf(g) + 1, g.parentId);
+        doc.select(l);
+        doc.invalidate();
+      });
+    } else toast('This layer isn\'t in a group.');
+  },
+
+  toggleCollapsed(doc, g) {
+    g.collapsed = !g.collapsed;
+    Bus.emit('layers', doc);
   },
 
   viaCopy(doc, cut) {
@@ -350,49 +429,93 @@ const LayerOps = {
     });
   },
 
-  reorder(doc, moving, target, above) {
+  // Drag and drop in the Layers panel. where: 'above' | 'below' | 'into' (a folder).
+  reorder(doc, moving, target, where) {
+    if (moving === target || ancestorsOf(doc.layers, target).includes(moving)) return;
     doc.history.step('Layer Order', 'layers', () => {
-      doc.layers.splice(doc.layers.indexOf(moving), 1);
-      const i = doc.layers.indexOf(target);
-      doc.layers.splice(above ? i + 1 : i, 0, moving);
+      const block = blockOf(doc.layers, moving);
+      const rest = doc.layers.filter((l) => !block.includes(l));
+      if (where === 'into') {
+        moveBlock(doc, moving, rest.indexOf(target), target.id);
+        target.collapsed = false;
+      } else if (where === 'above') {
+        moveBlock(doc, moving, rest.indexOf(target) + 1, target.parentId);
+      } else {
+        moveBlock(doc, moving, rest.indexOf(blockOf(rest, target)[0]), target.parentId);
+      }
       doc.select(moving);
+      doc.invalidate();
     });
   },
 
+  // Bring Forward / Send Backward… move among the layers in the same folder.
   arrange(doc, how) {
     const l = doc.active;
     if (!l) return;
-    const i = doc.layers.indexOf(l);
-    const n = doc.layers.length;
-    const to = { front: n - 1, forward: Math.min(n - 1, i + 1), backward: Math.max(0, i - 1), back: 0 }[how];
-    if (to === i) return;
+    const sibs = doc.layers.filter((x) => x.parentId === l.parentId);
+    const i = sibs.indexOf(l);
+    const j = { front: sibs.length - 1, forward: Math.min(sibs.length - 1, i + 1), backward: Math.max(0, i - 1), back: 0 }[how];
+    if (j === i) return;
     doc.history.step('Layer Order', 'layers', () => {
-      doc.layers.splice(i, 1);
-      doc.layers.splice(to, 0, l);
+      const other = sibs[j];
+      const block = blockOf(doc.layers, l);
+      const rest = doc.layers.filter((x) => !block.includes(x));
+      const at = j > i ? rest.indexOf(other) + 1 : rest.indexOf(blockOf(rest, other)[0]);
+      moveBlock(doc, l, at, l.parentId);
+      doc.invalidate();
     });
   },
 
   mergeDown(doc) {
     const l = doc.active;
+    if (!l) return;
+    if (l.type === 'group') { this.mergeGroup(doc); return; }
+    const sibs = doc.layers.filter((x) => x.parentId === l.parentId);
+    const below = sibs[sibs.indexOf(l) - 1];
+    if (!below) { toast('There\'s no layer below to merge into.'); return; }
+    if (below.type === 'group') { toast('Can\'t merge down onto a group. Merge the group first (Ctrl+E on it).'); return; }
     const i = doc.layers.indexOf(l);
-    if (i <= 0) return;
-    const below = doc.layers[i - 1];
     App.finishEditing();
     doc.history.step('Merge Down', 'layers', () => {
       const merged = new Layer({ name: below.name, canvas: compositeLayers(doc, [below, l].map((x) => (x.visible ? x : { ...x, visible: false }))) });
+      merged.parentId = l.parentId;
       doc.layers.splice(i - 1, 2, merged);
       doc.select(merged);
     });
   },
 
+  // Ctrl+E on a folder: flatten what's in it into one layer.
+  mergeGroup(doc) {
+    const g = doc.active;
+    const block = blockOf(doc.layers, g);
+    App.finishEditing();
+    doc.history.step('Merge Group', 'layers', () => {
+      const c = makeCanvas(doc.width, doc.height);
+      drawLayers(ctxOf(c), block.map((x) => (x === g ? { ...g, visible: true, parentId: null } : x)), doc.width, doc.height);
+      const merged = new Layer({ name: g.name, canvas: c });
+      merged.parentId = g.parentId;
+      const at = doc.layers.indexOf(block[0]);
+      doc.layers = doc.layers.filter((x) => !block.includes(x));
+      doc.layers.splice(at, 0, merged);
+      doc.select(merged);
+    });
+  },
+
   mergeVisible(doc) {
-    const visible = doc.layers.filter((l) => l.visible);
-    if (visible.length < 2) return;
+    const shown = doc.layers.filter((l) => l.type !== 'group' && isShown(doc.layers, l));
+    if (shown.length < 2) return;
     App.finishEditing();
     doc.history.step('Merge Visible', 'layers', () => {
-      const merged = new Layer({ name: visible[0].name, canvas: compositeLayers(doc, visible) });
-      const at = doc.layers.indexOf(visible[0]);
-      doc.layers = doc.layers.filter((l) => !l.visible);
+      const merged = new Layer({ name: shown[0].name, canvas: compositeLayers(doc, doc.layers) });
+      const at = doc.layers.indexOf(shown[0]);
+      let kept = doc.layers.filter((l) => !shown.includes(l));
+      // Folders left empty by the merge go too.
+      for (let changed = true; changed;) {
+        const empty = kept.filter((g) => g.type === 'group' && !kept.some((l) => l.parentId === g.id) && isShown(kept, g));
+        changed = empty.length > 0;
+        kept = kept.filter((l) => !empty.includes(l));
+      }
+      doc.layers = kept;
       doc.layers.splice(Math.min(at, doc.layers.length), 0, merged);
       doc.select(merged);
     });
@@ -414,7 +537,8 @@ const LayerOps = {
 
   // Alt-click on an eye: show only this layer (or show everything again).
   solo(doc, layer) {
-    const others = doc.layers.filter((l) => l !== layer);
+    const keep = new Set([layer, ...ancestorsOf(doc.layers, layer), ...(layer.type === 'group' ? descendantsOf(doc.layers, layer) : [])]);
+    const others = doc.layers.filter((l) => !keep.has(l));
     const soloed = layer.visible && others.every((l) => !l.visible);
     doc.history.step('Show/Hide Layers', 'eye', () => {
       layer.visible = true;
@@ -504,10 +628,9 @@ const LayerOps = {
 
   align(doc, how) {
     const l = doc.active;
-    if (!doc || !l?.canvas) return;
-    const b = contentBounds(l.canvas);
-    if (!b) return;
-    const box = { x: b.x + l.x, y: b.y + l.y, w: b.w, h: b.h };
+    if (!doc || !l) return;
+    const box = contentRect(doc.layers, l);
+    if (!box) return;
     const to = (doc.selection && Sel.bounds(doc.selection)) || doc.rect;
     const dx = { left: to.x - box.x, hcenter: to.x + to.w / 2 - (box.x + box.w / 2), right: to.x + to.w - (box.x + box.w) }[how] || 0;
     const dy = { top: to.y - box.y, vcenter: to.y + to.h / 2 - (box.y + box.h / 2), bottom: to.y + to.h - (box.y + box.h) }[how] || 0;
@@ -534,7 +657,7 @@ const LayerOps = {
     }, 20);
   },
 
-  selectSubject(doc) {
+  selectSubject(doc, mode = 'new') {
     const l = doc.active;
     const src = l?.type === 'raster' ? l.canvas : doc.flattened();
     const ox = l?.type === 'raster' ? l.x : 0, oy = l?.type === 'raster' ? l.y : 0;
@@ -543,7 +666,7 @@ const LayerOps = {
       const m = Sel.subject(doc, src, ox, oy);
       App.busy(false);
       if (!m) { toast("Couldn't find a clear subject. This works best on plain backgrounds."); return; }
-      commitSelection(doc, m, 'Select Subject', 'sparkles');
+      commitSelection(doc, Sel.combine(doc, doc.selection, m, mode), 'Select Subject', 'sparkles');
     }, 20);
   },
 };
@@ -660,7 +783,7 @@ const Commands = {
     const items = doc.selection
       ? ['deselect', 'select-inverse', 'feather', null, 'layer-via-copy', 'layer-via-cut', null, 'free-transform', 'fill', 'stroke', null, 'crop-to-selection']
       : ['select-all', 'reselect', null, 'free-transform', 'duplicate-layer', null, 'paste', null, 'fit-screen', 'actual-pixels'];
-    const quick = ['move', 'marquee-rect', 'lasso', 'wand', 'crop', 'eyedropper', 'heal', 'brush', 'clone', 'eraser', 'gradient', 'type', 'shape-rect', 'hand', 'zoom']
+    const quick = ['move', 'marquee-rect', 'lasso', 'object-select', 'quick-select', 'wand', 'crop', 'eyedropper', 'heal', 'brush', 'clone', 'eraser', 'gradient', 'pen', 'type', 'shape-rect', 'hand', 'zoom']
       .map((id) => ({ icon: Tools.defs[id].icon, label: `${Tools.defs[id].name} (${Tools.defs[id].key})`, active: Tools.current === id, run: () => Tools.select(id) }));
     Menus.open([{ tools: quick }, { sep: true }, ...items.map((id) => (id ? this.item(id) : { sep: true }))], x, y);
   },
@@ -738,6 +861,9 @@ C('layer-via-copy', 'Layer via Copy', 'Ctrl+J', () => LayerOps.viaCopy(D(), fals
 C('layer-via-cut', 'Layer via Cut', 'Ctrl+Shift+J', () => LayerOps.viaCopy(D(), true), { enabled: () => has.raster() && has.sel() });
 C('duplicate-layer', 'Duplicate Layer', null, () => LayerOps.duplicate(D()), { enabled: has.layer });
 C('delete-layer', 'Delete Layer', null, () => LayerOps.remove(D()), { enabled: () => App.doc?.layers.length > 1 });
+C('new-group', 'New Group', null, () => LayerOps.newGroup(D()));
+C('group-layers', 'Group Layers', 'Ctrl+G', () => LayerOps.group(D()), { enabled: has.layer });
+C('ungroup', () => (App.doc?.active?.type === 'group' || !App.doc?.active?.parentId ? 'Ungroup Layers' : 'Release from Group'), 'Ctrl+Shift+G', () => LayerOps.ungroup(D()), { enabled: () => App.doc?.active?.type === 'group' || !!App.doc?.active?.parentId });
 C('rename-layer', 'Rename Layer…', null, () => {
   const row = document.querySelector('.layer-row.active');
   if (row) LayersPanel.rename(row, D(), D().active);
@@ -793,6 +919,9 @@ C('actual-pixels', '100%', 'Ctrl+1', () => View.setZoom(App.doc, 1));
 C('toggle-rulers', 'Rulers', 'Ctrl+R', () => App.toggleFlag('showRulers'), { enabled: null, checked: () => App.showRulers });
 C('toggle-grid', 'Grid', "Ctrl+'", () => App.toggleFlag('showGrid'), { enabled: null, checked: () => App.showGrid });
 C('toggle-extras', 'Extras', 'Ctrl+H', () => App.toggleFlag('showExtras'), { enabled: null, checked: () => App.showExtras });
+C('toggle-thirds', 'Rule of Thirds', 'Ctrl+Alt+3', () => App.toggleFlag('showThirds'), { enabled: null, checked: () => App.showThirds });
+C('toggle-smart-guides', 'Smart Guides', null, () => App.toggleFlag('smartGuides'), { enabled: null, checked: () => App.smartGuides });
+C('toggle-snap', 'Snap', 'Ctrl+Shift+;', () => App.toggleFlag('snap'), { enabled: null, checked: () => App.snap });
 C('toggle-panels', 'Show/Hide Panels', 'Tab', () => App.togglePanelsHidden(), { enabled: null });
 
 // Window

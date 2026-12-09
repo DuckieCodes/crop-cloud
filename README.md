@@ -79,9 +79,13 @@ Limits compared with Premiere/Resolve: footage must be a format Chrome/Edge can 
 
 It has Photoshop's layout: menu bar, options bar, tool column, document tabs, a panel dock, and a status bar.
 
-- **Tools**: Move, Rectangular/Elliptical Marquee, Lasso/Polygonal Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Brush/Pencil, Clone Stamp, Eraser, Gradient/Paint Bucket, Blur/Sharpen/Smudge, Dodge/Burn/Sponge, Type, Rectangle/Ellipse/Line, Hand, Zoom. Same letters as Photoshop; Shift+letter cycles a group, right-click a tool for its flyout.
+- **Tools**: Move, Rectangular/Elliptical Marquee, Lasso/Polygonal Lasso, Object Selection/Quick Selection/Magic Wand/Subject Select, Crop, Eyedropper, Spot Healing, Brush/Pencil, Clone Stamp, Eraser, Gradient/Paint Bucket, Blur/Sharpen/Smudge, Dodge/Burn/Sponge, Pen, Type, Rectangle/Ellipse/Line, Hand, Zoom. Same letters as Photoshop; Shift+letter cycles a group, right-click a tool for its flyout.
+- **Brush settings on right-click**: with any brush tool, right-click the canvas for size, hardness, opacity, flow, color and presets (Hard/Soft Round, Airbrush, Marker, Ink, Sketch, Highlighter). Save your own with Save current…
+- **Smart guides**: dragging with the Move tool snaps a layer's edges and center to the canvas and to other layers, with purple lines showing what lines up. Hold Ctrl while dragging to move freely; View › Snap and View › Show › Smart Guides turn them off.
 - **Layers**: blend modes, opacity, lock, masks (paint black/white on them), adjustment layers, drag to reorder, merge, flatten, Ctrl-click a thumbnail to load its selection.
-- **Selections**: add/subtract/intersect, feather, expand, contract, border, inverse, Select Subject.
+- **Groups (folders)**: the folder button in the Layers panel or `Ctrl+G` puts layers in a folder; drag layers onto a folder to move them in, click the arrow to collapse it, and hide the whole folder with its eye. `Ctrl+Shift+G` ungroups, `Ctrl+E` on a folder merges it. Pass Through blending by default, like Photoshop.
+- **Selections**: add/subtract/intersect, feather, expand, contract, border, inverse, Select Subject. Quick Selection grows to edges as you paint; Object Selection finds the object in a box you drag (or under a click); the Pen tool (`P`) makes exact selections: click points, drag for curves, click the first point to close.
+- **View**: Rule of Thirds overlay (`Ctrl+Alt+3`), grid, rulers, smart guides.
 - **Edit**: unlimited-feel undo (last 50 steps, with a History panel), cut/copy/paste (including from other apps), Fill, Stroke, Free Transform (`Ctrl T`).
 - **Image**: 13 adjustments with live preview (Levels, Curves, Hue/Saturation, Black & White…), Auto Tone/Contrast/Color, Image Size, Canvas Size, rotate/flip, crop, trim, Remove Background.
 - **Filter**: Gaussian/Motion Blur, Unsharp Mask, Add Noise, Mosaic, Emboss, Find Edges, Twirl, Ripple, Spherize, Clouds, Vignette, High Pass, and more.
@@ -89,7 +93,7 @@ It has Photoshop's layout: menu bar, options bar, tool column, document tabs, a 
 
 Press `Ctrl+Alt+Shift+K` (Help › Keyboard Shortcuts) for every shortcut.
 
-Not there yet compared with Photoshop: Pen/vector paths, layer groups, layer styles (drop shadow, stroke…), smart objects, PSD files, CMYK/16-bit, content-aware fill, actions.
+Not there yet compared with Photoshop: editable vector paths and shape layers (the Pen tool makes selections), layer styles (drop shadow, stroke…), smart objects, PSD files, CMYK/16-bit, content-aware fill, actions.
 
 ## Project layout
 
@@ -115,7 +119,9 @@ apps/photocrop/
   js/adjustments.js       adjustments and filters
   js/tools.js             tool framework + Hand/Zoom/Eyedropper
   js/paint.js             brush engine and painting tools
-  js/select-tools.js      marquees, lassos, wand, crop, move
+  js/select-tools.js      marquees, lassos, wand, crop, move, smart guides
+  js/smart-select.js      Quick Selection, Object Selection, Subject Select
+  js/pen.js               Pen tool (paths to selections)
   js/transform.js         Free Transform, Type, shapes
   js/commands.js          every menu command and shortcut, plus image/layer/clipboard operations
   js/menus.js             menu bar

@@ -53,6 +53,9 @@ const Sel = {
   fromLayer(doc, layer) {
     const m = this.blank(doc);
     const x = ctxOf(m);
+    if (layer.type === 'group') {
+      for (const l of descendantsOf(doc.layers, layer)) if (l.type !== 'group' && l.visible) x.drawImage(this.fromLayer(doc, l), 0, 0);
+    }
     if (layer.canvas) x.drawImage(layer.canvas, layer.x, layer.y);
     if (layer.mask && layer.maskEnabled) {
       x.globalCompositeOperation = 'destination-in';

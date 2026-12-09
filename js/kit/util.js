@@ -34,8 +34,11 @@ function makeCanvas(w, h) {
   return c;
 }
 
+// Canvases are read back often (history, selections, filters), so keep them in
+// regular memory: editing a few pixels of a big image then doesn't re-upload the
+// whole thing to the graphics card before it can be drawn.
 function ctxOf(canvas) {
-  return canvas.getContext('2d');
+  return canvas.getContext('2d', { willReadFrequently: true });
 }
 
 function cloneCanvas(src) {

@@ -2,9 +2,9 @@
 // Tool definitions live in paint.js, select-tools.js and transform.js.
 
 const TOOL_GROUPS = [
-  ['move'], ['marquee-rect', 'marquee-ellipse'], ['lasso', 'lasso-poly'], ['wand'], ['crop'], ['eyedropper'],
+  ['move'], ['marquee-rect', 'marquee-ellipse'], ['lasso', 'lasso-poly'], ['object-select', 'quick-select', 'wand', 'subject-select'], ['crop'], ['eyedropper'],
   ['heal'], ['brush', 'pencil'], ['clone'], ['eraser'], ['gradient', 'bucket'], ['blur', 'sharpen', 'smudge'],
-  ['dodge', 'burn', 'sponge'], ['type'], ['shape-rect', 'shape-ellipse', 'shape-line'], ['hand'], ['zoom'],
+  ['dodge', 'burn', 'sponge'], ['pen'], ['type'], ['shape-rect', 'shape-ellipse', 'shape-line'], ['hand'], ['zoom'],
 ];
 
 const Tools = {
@@ -82,9 +82,13 @@ const Tools = {
     });
     stage.addEventListener('dblclick', (e) => App.doc && this.active().dblclick?.(this.point(e)));
     stage.addEventListener('wheel', (e) => this.wheel(e), { passive: false });
+    // Right-click: brush tools get their brush settings (like Photoshop), others the context menu.
     stage.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      if (App.doc) Commands.contextMenu(e.clientX, e.clientY);
+      if (!App.doc) return;
+      const t = this.active();
+      if (t.brushCursor && !Transform.active) OptionsBar.brushPopover(null, t.id, { x: e.clientX, y: e.clientY });
+      else Commands.contextMenu(e.clientX, e.clientY);
     });
   },
 
@@ -248,7 +252,7 @@ function sampleColor(p, toBg, { all = true, size = 1 } = {}) {
 function layerAt(doc, p, filter = () => true) {
   for (let i = doc.layers.length - 1; i >= 0; i--) {
     const l = doc.layers[i];
-    if (!l.visible || !l.canvas || !filter(l)) continue;
+    if (!l.canvas || !filter(l) || !isShown(doc.layers, l)) continue;
     const x = Math.floor(p.x - l.x), y = Math.floor(p.y - l.y);
     if (x < 0 || y < 0 || x >= l.canvas.width || y >= l.canvas.height) continue;
     if (l.type === 'text') return l;
