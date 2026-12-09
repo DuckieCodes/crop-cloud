@@ -1,7 +1,7 @@
 // Static content for the hub. Rename the suite or add apps here.
 const BRAND = {
   name: 'Crop Cloud',
-  version: '0.2.1',
+  version: '0.2.2',
 };
 
 // status: 'available' apps are built and ship in releases; 'planned' apps show on the roadmap.
